@@ -30,6 +30,8 @@ import os
 from typing import Optional, Dict, Any, Tuple, Union
 import requests
 import logging
+import json
+import time
 
 
 logging.basicConfig(level=logging.WARNING)
@@ -251,8 +253,76 @@ class WebScrapingJinaTool:
 _jina_tool: Optional[WebScrapingJinaTool] = None
 
 
+_MONID_API = "https://api.monid.ai"
+_MONID_TIMEOUT_S = 60
+_MONID_TOKEN_BUDGET = 64000
+
+
+def _scrape_monid(url: str, api_key: str) -> Dict[str, Any]:
+    headers = {"Authorization": f"Bearer {api_key}"}
+    payload = {
+        "provider": "litescrape",
+        "endpoint": "/web/fetch",
+        "input": {"body": {
+            "url": url,
+            "respond_with": "content",
+            "token_budget": _MONID_TOKEN_BUDGET,
+        }},
+    }
+    try:
+        deadline = time.monotonic() + _MONID_TIMEOUT_S
+        response = requests.post(
+            f"{_MONID_API}/v1/run",
+            headers={**headers, "Content-Type": "application/json; charset=utf-8"},
+            data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+            timeout=_MONID_TIMEOUT_S,
+        )
+        response.raise_for_status()
+        run = response.json()
+        if response.status_code == 202:
+            run_url = f"{_MONID_API}/v1/runs/{run['runId']}"
+            while run.get("status") not in (
+                "COMPLETED", "FAILED", "TIMED_OUT", "STOPPED", "BLOCKED"
+            ):
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError("Monid run timed out")
+                time.sleep(min(2, remaining))
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError("Monid run timed out")
+                response = requests.get(run_url, headers=headers, timeout=min(30, remaining))
+                response.raise_for_status()
+                run = response.json()
+        if run.get("status") not in (None, "COMPLETED"):
+            raise RuntimeError(f"Monid run {run['status']}")
+
+        provider_response = run.get("providerResponse") or {}
+        status = provider_response.get("httpStatus", 200)
+        if status >= 400:
+            # Match the existing Reader failure consumed by the FACT scraper.
+            error = f"Jina AI Reader Failed for {url}: {status}"
+            logger.error(error)
+            return {"url": url, "content": "", "error": error}
+
+        page = run["output"]
+        return {
+            "url": page.get("url", url),
+            "title": page.get("title") or "",
+            "description": page.get("description") or "",
+            "content": page["content"],
+            "publish_time": "unknown",
+        }
+    except Exception as e:
+        logger.error(str(e))
+        return {"url": url, "content": "", "error": str(e)}
+
+
 def scrape_url(url: str) -> Dict[str, Any]:
     global _jina_tool
+    monid_key = os.environ.get("MONID_API_KEY")
+    if monid_key:
+        return _scrape_monid(url, monid_key)
     if _jina_tool is None:
         _jina_tool = WebScrapingJinaTool()
     return _jina_tool(url)

@@ -199,6 +199,12 @@ Default models per backend (override with `RACE_MODEL`, `CLEAN_MODEL`, and `FACT
 | openai     | `gpt-5.5` | `gpt-5.6-luna` | `gpt-5.4-mini` |
 
 
+#### Using Monid (optional)
+
+Set `MONID_API_KEY` to fetch citation pages through Monid's Litescrape
+integration in the FACT pipeline. This option works without `JINA_API_KEY`.
+See the [Monid docs](https://docs.monid.ai) for setup.
+
 ## Project Structure
 
 ```
