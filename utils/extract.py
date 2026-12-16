@@ -97,6 +97,26 @@ def clean_escape(input_text):
     return input_text
 
 
+# A backslash followed by one of these characters starts a valid JSON escape.
+# "u" is only valid with four hex digits and is checked separately.
+VALID_JSON_ESCAPES = set('"\\/bfnrt')
+BACKSLASH_PAIR = re.compile(r'\\(u[0-9a-fA-F]{4}|.)', re.DOTALL)
+
+
+def escape_stray_backslashes(input_text):
+    # Reports often quote LaTeX such as \( or \; and the extraction model copies
+    # it into its JSON, where json.loads rejects it as an invalid escape.
+    # Double every backslash that does not start a valid JSON escape. Pairs are
+    # matched left to right, so an already escaped \\ is left alone.
+    def repl(match):
+        escaped = match.group(1)
+        if escaped in VALID_JSON_ESCAPES or len(escaped) == 5:
+            return match.group(0)
+        return '\\\\' + escaped
+
+    return BACKSLASH_PAIR.sub(repl, input_text)
+
+
 def run(data, output_path, id_to_lang_map):
     for i, d in enumerate(data):
         # Determine the language based on the id in the query data
@@ -121,15 +141,18 @@ def run(data, output_path, id_to_lang_map):
         elif lang == 'en':
             user_prompt = prompt_template_en.format(report_text=d['article'])
         
-        response = call_model(user_prompt)
-        
+        written = False
         retries = 0
         while retries < 3:
             retries += 1
             try:
+                # Ask the model again on every attempt. Re-parsing the same
+                # reply would fail the same way each time.
+                response = call_model(user_prompt)
                 if response != "":
                     response = response.replace("```json", "").replace("```", "")
                     response = clean_escape(response)
+                    response = escape_stray_backslashes(response)
                     
                     d['citations'] = json.loads(response)
 
@@ -143,13 +166,20 @@ def run(data, output_path, id_to_lang_map):
                     f.write(json.dumps(d, ensure_ascii=False) + "\n")
 
                 print(f">>>>>>>>>> generating {d['id']}-th instance...")
+                written = True
                 break
             except Exception as e:
                 print(repr(e))
                 continue
         
-        if 'citations' not in d:
+        if not written:
+            # Write the report as a failed extraction, the same way an empty
+            # reply is recorded, so deduplicate.py still finds an output file
+            # and skips this report instead of crashing.
             print(f">>>>>>>>>> All attempts failed, article ID: {article_id}, cannot extract citations")
+            d['citations'] = "extraction failed"
+            with open(output_path, "a+", encoding='utf-8') as f:
+                f.write(json.dumps(d, ensure_ascii=False) + "\n")
 
 
 if __name__ == '__main__':
